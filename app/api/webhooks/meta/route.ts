@@ -4,6 +4,7 @@ import { safeEqual } from '@/lib/crypto';
 import { connectDB } from '@/lib/db';
 import { env } from '@/lib/env';
 import { processLeadgenPing } from '@/services/leads';
+import { handleWhatsAppWebhook } from '@/chatbot/whatsapp';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,6 +18,7 @@ export async function GET(req: NextRequest) {
 }
 
 // Leadgen pings: { object: "page", entry: [{ changes: [{ field: "leadgen", value: {...} }] }] }
+// WhatsApp:      { object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: { statuses | messages } }] }] }
 export async function POST(req: NextRequest) {
   const raw = await req.text();
   const signature = req.headers.get('x-hub-signature-256') || '';
@@ -31,6 +33,16 @@ export async function POST(req: NextRequest) {
     payload = JSON.parse(raw);
   } catch {
     return new NextResponse('Bad JSON', { status: 400 });
+  }
+
+  if (payload.object === 'whatsapp_business_account') {
+    const changes = (payload.entry ?? []).flatMap((e: any) => e.changes ?? []).filter((c: any) => c.field === 'messages');
+    await connectDB();
+    // Delivery statuses and customer replies; handled in the background so Meta gets a quick answer.
+    void Promise.allSettled(changes.map((c: any) => handleWhatsAppWebhook(c.value))).then((rs) =>
+      rs.forEach((r) => r.status === 'rejected' && console.error('[whatsapp] webhook handling failed', r.reason)),
+    );
+    return NextResponse.json({ received: changes.length });
   }
 
   const pings: any[] = [];

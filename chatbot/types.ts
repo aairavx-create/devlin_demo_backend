@@ -56,6 +56,12 @@ export type State =
   | 'FAC_FITTER'
   | 'FAC_MESSAGE'
   | 'FAC_PHONE'
+  // Talk to staff: contact details first, then the chat goes to staff
+  | 'STAFF_NAME'
+  | 'STAFF_PHONE'
+  | 'STAFF_TIME'
+  | 'STAFF_TOPIC'
+  | 'STAFF_TOPIC_OTHER'
   | 'DONE';
 
 export interface Conversation {
@@ -89,9 +95,13 @@ export interface Booking {
   status: 'confirmed' | 'cancelled';
   source?: 'chat' | 'staff'; // staff = booked from the dashboard
   created_at: string;
+  /** Last WhatsApp message for this booking (see chatbot/whatsapp.ts). */
+  whatsapp?: { event: BookingEvent; status: 'sent' | 'delivered' | 'read' | 'failed'; at: string; via?: 'text' | 'template'; messageId?: string; error?: string };
 }
 
-export type RequestType = 'callback' | 'fitter_referral' | 'flooring_guidance';
+export type BookingEvent = 'confirmed' | 'rescheduled' | 'cancelled';
+
+export type RequestType = 'callback' | 'fitter_referral' | 'flooring_guidance' | 'staff_chat';
 export type RequestStatus = 'new' | 'contacted' | 'closed';
 
 export interface ServiceRequest {

@@ -32,6 +32,7 @@ export interface AdminData {
     source: 'chat' | 'staff';
     status: 'confirmed' | 'cancelled';
     created_at: string;
+    whatsapp?: { event: 'confirmed' | 'rescheduled' | 'cancelled'; status: 'sent' | 'delivered' | 'read' | 'failed'; at: string; via?: 'text' | 'template'; error?: string };
   }[];
   requests: { id: string; type: RequestType; name: string; phone: string; message: string; best_time: string; status: RequestStatus; created_at: string }[];
   calendar: SlotCalendarData;
@@ -85,8 +86,9 @@ export function buildAdminData(db: DB): AdminData {
   const leads = db.customers
     .filter(c => c.phone)
     .map(c => {
-      const conv = db.conversations.find(x => x.customer_id === c.id);
-      const status: AdminData['leads'][number]['status'] = conv?.needs_staff
+      // Any of their chats (a returning customer can have several).
+      const needsStaff = db.conversations.some(x => x.customer_id === c.id && x.needs_staff);
+      const status: AdminData['leads'][number]['status'] = needsStaff
         ? 'Needs staff'
         : confirmed.some(b => b.customer_id === c.id)
           ? 'Booked'
@@ -113,7 +115,8 @@ export function buildAdminData(db: DB): AdminData {
         time: slot?.time ?? '',
         source: b.source ?? 'chat',
         created_at: b.created_at,
-        status: b.status
+        status: b.status,
+        ...(b.whatsapp ? { whatsapp: { event: b.whatsapp.event, status: b.whatsapp.status, at: b.whatsapp.at, ...(b.whatsapp.via ? { via: b.whatsapp.via } : {}), ...(b.whatsapp.error ? { error: b.whatsapp.error } : {}) } } : {})
       };
     })
     .sort((a, b) => a.sortKey.localeCompare(b.sortKey));

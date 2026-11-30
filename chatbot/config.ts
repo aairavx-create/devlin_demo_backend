@@ -64,6 +64,13 @@ export const MESSAGES = {
   askPhoneOnly: 'Thanks. What phone number should we use?',
 
   // Staff
+  staffAskName: 'Happy to connect you with our team. First, what is your name?',
+  staffAskPhone: 'Thanks! What phone number can we reach you on?',
+  staffAskTime: 'Would you like to chat with our team here now, or shall we call you? Pick a time that suits you.',
+  staffAskTopic: 'What would you like to talk about?',
+  staffAskOther: 'No problem. Please tell us briefly what you would like to talk about.',
+  staffCallBooked: (name: string, phone: string, time: string) =>
+    `Thanks, ${name}! One of our team will call you on ${phone} ${/^(morning|afternoon|evening)/i.test(time) ? `in the ${time.toLowerCase()}` : time}. Is there anything else we can help with?`,
   staff: 'Connecting you to our team. Someone will reply here shortly. You can keep typing your question.',
   handBack: "You're back with the assistant. How can we help?",
 
@@ -96,3 +103,22 @@ export const FAQ = [
     answer: 'Our team will confirm any measuring charge for your area when they call or book you in.'
   }
 ];
+
+/**
+ * WhatsApp booking messages sent as plain text (see chatbot/whatsapp.ts).
+ * b = { name: first name, date: 'Tue 2 Dec', time: '14:00', address, ref: 'BK-1004' }
+ */
+type WaBooking = { name: string; date: string; time: string; address: string; ref: string };
+export const WHATSAPP_TEXT = {
+  confirmed: (b: WaBooking) =>
+    `Hi ${b.name}, your free home measure with ${CONFIG.businessName} is booked.\n\n` +
+    `Date: ${b.date} at ${b.time}\nAddress: ${b.address}\nReference: ${b.ref}\n\n` +
+    'Need to change it? Just reply to this message.',
+  rescheduled: (b: WaBooking) =>
+    `Hi ${b.name}, your home measure ${b.ref} with ${CONFIG.businessName} has been moved.\n\n` +
+    `New date: ${b.date} at ${b.time}\nAddress: ${b.address}\n\n` +
+    'If this time does not suit you, just reply to this message.',
+  cancelled: (b: WaBooking) =>
+    `Hi ${b.name}, your home measure ${b.ref} on ${b.date} at ${b.time} has been cancelled.\n\n` +
+    'To book a new time, reply to this message or chat with us on our website.'
+};

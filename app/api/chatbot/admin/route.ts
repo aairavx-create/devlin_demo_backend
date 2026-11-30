@@ -9,8 +9,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { loadAdminData } from '@/chatbot/admin';
 import { digitsOf, isPhone, staffReply, staffTakeover } from '@/chatbot/bot';
 import { todayYmd } from '@/chatbot/dates';
-import { findSlot, isFree, nowIso, resetDb, transact, uid } from '@/chatbot/store';
-import type { RequestStatus } from '@/chatbot/types';
+import { findSlot, isFree, nextBookingRef, nowIso, resetDb, transact, uid } from '@/chatbot/store';
+import type { Booking, RequestStatus } from '@/chatbot/types';
+import { bookingNotice, sendBookingNotices } from '@/chatbot/whatsapp';
 
 export const dynamic = 'force-dynamic';
 
@@ -39,12 +40,16 @@ export async function POST(req: NextRequest) {
     case 'reply':
       await staffReply(id, typeof body.text === 'string' ? body.text : '');
       break;
-    case 'cancelBooking':
-      await transact((db) => {
+    case 'cancelBooking': {
+      const notice = await transact((db) => {
         const b = db.bookings.find((x) => x.id === id);
-        if (b) b.status = 'cancelled';
+        if (!b || b.status === 'cancelled') return null;
+        b.status = 'cancelled';
+        return bookingNotice(db, b, 'cancelled');
       });
+      void sendBookingNotices([notice]);
       break;
+    }
     case 'toggleSlot':
       await transact((db) => {
         const s = db.slots.find((x) => x.id === id);
@@ -84,7 +89,7 @@ export async function POST(req: NextRequest) {
       const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
       const name = str(body.name, 80);
       const phone = str(body.phone, 30);
-      const address = str(body.address, 200).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(', ');
+      const address = str(body.address, 200).split(/\r?\n/).map((l) => l.trim().replace(/,+$/, '').trim()).filter(Boolean).join(', ');
       const slotId = str(body.slotId, 40);
       if (name.length < 2) return NextResponse.json({ error: 'Enter the customer name.' }, { status: 400 });
       if (!isPhone(phone)) return NextResponse.json({ error: 'Enter a valid phone number, e.g. +44 7700 900123.' }, { status: 400 });
@@ -99,11 +104,12 @@ export async function POST(req: NextRequest) {
         }
         customer.name = name;
         customer.address = address;
-        const ref = `BK-${1001 + db.bookings.length}`;
-        db.bookings.push({ id: ref, customer_id: customer.id, slot_id: slot.id, service: 'measure', address, status: 'confirmed', source: 'staff', created_at: nowIso() });
-        return { ref };
+        const booking: Booking = { id: nextBookingRef(db), customer_id: customer.id, slot_id: slot.id, service: 'measure', address, status: 'confirmed', source: 'staff', created_at: nowIso() };
+        db.bookings.push(booking);
+        return { ref: booking.id, notice: bookingNotice(db, booking, 'confirmed') };
       });
       if ('error' in result) return NextResponse.json(result, { status: 409 });
+      void sendBookingNotices([result.notice]);
       break;
     }
     case 'rescheduleBooking': {
@@ -114,9 +120,10 @@ export async function POST(req: NextRequest) {
         const slot = findSlot(db, slotId);
         if (!isFree(db, slot)) return { error: 'That slot is no longer free. Pick another time.' };
         booking.slot_id = slot.id;
-        return { ok: true };
+        return { notice: bookingNotice(db, booking, 'rescheduled') };
       });
       if ('error' in result) return NextResponse.json(result, { status: 409 });
+      void sendBookingNotices([result.notice]);
       break;
     }
     case 'reset':

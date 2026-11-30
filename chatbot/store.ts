@@ -199,6 +199,12 @@ export async function resetDb(): Promise<void> {
 }
 
 // ---------- Query helpers (pure, work on a loaded DB) ----------
+/** Next booking reference (BK-1001, BK-1002, ...). Based on the highest one used, so removing bookings never causes a repeat. */
+export function nextBookingRef(db: DB): string {
+  const used = db.bookings.map(b => /^BK-(\d+)$/.exec(b.id)?.[1]).filter(Boolean).map(Number);
+  return `BK-${Math.max(1000, ...used) + 1}`;
+}
+
 export const findSlot = (db: DB, id: string) => db.slots.find((s) => s.id === id);
 
 export const bookingsForSlot = (db: DB, slotId: string) => db.bookings.filter((b) => b.slot_id === slotId && b.status === 'confirmed');

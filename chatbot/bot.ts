@@ -9,11 +9,13 @@
  *  ├─ Facilitation Services (note: independent fitters are separate businesses)
  *  │    ├─ Independent fitter referral → info → message + phone → confirmation
  *  │    └─ Flooring guidance           → message + phone → confirmation
- *  └─ Talk to staff → bot pauses, staff reply from the dashboard
+ *  └─ Talk to staff → name → phone → best time to call (known details are skipped)
+ *                     → request saved for the dashboard → bot pauses, staff reply from the dashboard
  */
 import { CALLBACK_TIMES, CONFIG, FAQ, MESSAGES as M } from './config';
-import { datesWithFreeSlots, findSlot, freeSlots, getDb, isFree, nowIso, transact, uid } from './store';
+import { datesWithFreeSlots, findSlot, freeSlots, getDb, isFree, nextBookingRef, nowIso, transact, uid } from './store';
 import { fmtDate, fmtTime } from './dates';
+import { bookingNotice, sendBookingNotices, type WhatsAppNotice } from './whatsapp';
 import type { ContactDetails, Conversation, Customer, DB, MessageUi, Option, PublicThread, RequestType } from './types';
 
 type Reply = { text: string; options: Option[]; ui?: MessageUi };
@@ -24,6 +26,17 @@ const BACK = [O('menu', 'Main menu')];
 const MAIN_MENU = [O('measure', 'Request to Measure'), O('facilitation', 'Facilitation Services'), O('staff', 'Talk to staff')];
 const MEASURE_MENU = [O('measure_book', 'Book directly'), O('measure_talk', 'Talk to someone'), ...BACK];
 const FAC_MENU = [O('fac_fitter', 'Independent fitter referral'), O('fac_guidance', 'Flooring guidance'), ...BACK];
+const CHAT_NOW = 'Chat here now';
+const STAFF_TIMES = [O('time_now', CHAT_NOW), ...CALLBACK_TIMES.map(t => O(t.id, `Call me: ${t.label}`))];
+const STAFF_TOPICS = [
+  O('topic_measure', 'Measurements'),
+  O('topic_install', 'Installation / fitting'),
+  O('topic_carpet', 'Carpets'),
+  O('topic_flooring', 'Laminate, LVT or vinyl'),
+  O('topic_quote', 'Prices and quotes'),
+  O('topic_booking', 'An existing booking'),
+  O('topic_other', 'Something else')
+];
 const AFTER_DONE = [O('measure', 'Request to Measure'), O('facilitation', 'Facilitation Services'), O('menu', 'Main menu')];
 
 // ---------- helpers ----------
@@ -155,7 +168,7 @@ function checkDetails(form: ContactDetails): { ok: ContactDetails } | { errors: 
     phone: String(form.phone ?? '').trim().slice(0, 30),
     address: String(form.address ?? '')
       .split('\n')
-      .map(line => line.trim())
+      .map(line => line.trim().replace(/,+$/, '').trim()) // "Drive," + "Leicester" → "Drive, Leicester"
       .filter(Boolean)
       .join(', ')
       .slice(0, 200)
@@ -202,10 +215,70 @@ function toFacMessage(conv: Conversation, type: RequestType, text: string): Repl
   return [R(text, BACK)];
 }
 
-function toStaff(conv: Conversation): Reply[] {
-  conv.bot_paused = true;
-  conv.needs_staff = true;
-  return [R(M.staff)];
+function toStaff(db: DB, conv: Conversation): Reply[] {
+  conv.temp = {};
+  return staffNext(db, conv);
+}
+
+/** Asks for whatever contact detail is still missing, then hands the chat to staff. */
+function staffNext(db: DB, conv: Conversation): Reply[] {
+  const t = conv.temp;
+  const known = db.customers.find(c => c.id === conv.customer_id);
+  t.name ||= known?.name || '';
+  t.phone ||= known?.phone || '';
+  if (!t.name) {
+    conv.state = 'STAFF_NAME';
+    return [R(M.staffAskName, BACK)];
+  }
+  if (!t.phone) {
+    conv.state = 'STAFF_PHONE';
+    return [R(M.staffAskPhone, BACK)];
+  }
+  if (!t.bestTime) {
+    conv.state = 'STAFF_TIME';
+    return [R(M.staffAskTime, STAFF_TIMES)];
+  }
+
+  // "Chat here now": hand the chat to staff straight away. Their first message becomes the topic.
+  if (t.chatNow) {
+    saveStaffRequest(db, conv, '');
+    conv.state = 'MENU';
+    conv.temp = {};
+    conv.bot_paused = true;
+    conv.needs_staff = true;
+    return [R(M.staff)];
+  }
+
+  // A call at a chosen time: ask what it is about, then confirm. The bot stays on.
+  if (!t.topic) {
+    conv.state = 'STAFF_TOPIC';
+    return [R(M.staffAskTopic, STAFF_TOPICS)];
+  }
+  saveStaffRequest(db, conv, t.topic);
+  const first = t.name.split(/\s+/)[0];
+  const reply = R(M.staffCallBooked(first, t.phone, t.bestTime), AFTER_DONE);
+  conv.state = 'DONE';
+  conv.temp = {};
+  return [reply];
+}
+
+/** Saves a Talk to staff request for the dashboard (one open request per customer; a repeat updates it). */
+function saveStaffRequest(db: DB, conv: Conversation, message: string) {
+  const t = conv.temp;
+  const cust = saveLead(db, conv);
+  const open = db.requests.find(r => r.type === 'staff_chat' && r.customer_id === cust.id && r.status === 'new');
+  if (open) {
+    open.phone = t.phone;
+    open.best_time = t.bestTime;
+    open.message = message;
+    open.conversation_id = conv.id;
+    open.created_at = nowIso();
+  } else {
+    db.requests.push({
+      id: uid('req'), type: 'staff_chat', customer_id: cust.id, conversation_id: conv.id,
+      message, phone: t.phone, best_time: t.bestTime, status: 'new', created_at: nowIso()
+    });
+  }
 }
 
 // ---------- the state machine ----------
@@ -219,7 +292,7 @@ function step(db: DB, conv: Conversation, opt: string, text: string, form?: Cont
     case 'DONE': {
       if (opt === 'measure' || (!opt && /measur|\bbook/i.test(text))) return toMeasure(conv);
       if (opt === 'facilitation' || (!opt && /\b(fitter|fitting|install|facilitat)/i.test(text))) return toFacilitation(conv);
-      if (opt === 'staff' || (!opt && /\b(staff|human|person|agent|someone)\b/i.test(text))) return toStaff(conv);
+      if (opt === 'staff' || (!opt && /\b(staff|human|person|agent|someone)\b/i.test(text))) return toStaff(db, conv);
       if (!opt && /\b(guidance|advice|advise|recommend)/i.test(text)) return toFacMessage(conv, 'flooring_guidance', M.guidanceAsk);
       return [R(text ? M.notUnderstood : M.menu, MAIN_MENU)];
     }
@@ -342,7 +415,7 @@ function step(db: DB, conv: Conversation, opt: string, text: string, form?: Cont
         return [calendarReply(db, 'Sorry, that day is now full. Please pick another day:')];
       }
       const cust = saveLead(db, conv);
-      const ref = `BK-${1001 + db.bookings.length}`;
+      const ref = nextBookingRef(db);
       db.bookings.push({
         id: ref, customer_id: cust.id, slot_id: slot.id, service: 'measure',
         address: conv.temp.address, status: 'confirmed', created_at: nowIso()
@@ -384,6 +457,52 @@ function step(db: DB, conv: Conversation, opt: string, text: string, form?: Cont
       if (!isPhone(text)) return [R(M.badPhone)];
       conv.temp.phone = text.trim();
       return finishFacilitation(db, conv);
+    }
+
+    // ----- Talk to staff -----
+    case 'STAFF_NAME': {
+      const name = text.trim().slice(0, 80);
+      if (opt || name.length < 2 || isPhone(name)) return [R(M.badName, BACK)];
+      conv.temp.name = name;
+      return staffNext(db, conv);
+    }
+
+    case 'STAFF_PHONE': {
+      if (!isPhone(text)) return [R(M.badPhone, BACK)];
+      conv.temp.phone = text.trim();
+      return staffNext(db, conv);
+    }
+
+    case 'STAFF_TIME': {
+      if (opt === 'time_now' || (!opt && /\b(now|chat|here)\b/i.test(text))) {
+        conv.temp.chatNow = '1';
+        conv.temp.bestTime = CHAT_NOW;
+        return staffNext(db, conv);
+      }
+      // Stored as the plain time ("Morning (9am to 12pm)"); a typed time is kept as written.
+      const picked = CALLBACK_TIMES.find(t => t.id === opt);
+      const bestTime = (picked ? picked.label : text).slice(0, 100);
+      if (bestTime.length < 2) return again();
+      conv.temp.bestTime = bestTime;
+      return staffNext(db, conv);
+    }
+
+    case 'STAFF_TOPIC': {
+      if (opt === 'topic_other') {
+        conv.state = 'STAFF_TOPIC_OTHER';
+        return [R(M.staffAskOther, BACK)];
+      }
+      const picked = STAFF_TOPICS.find(t => t.id === opt);
+      if (picked) conv.temp.topic = picked.label;
+      else if (text.length >= 3) conv.temp.topic = text.slice(0, 300); // typed instead of tapping a button
+      else return again();
+      return staffNext(db, conv);
+    }
+
+    case 'STAFF_TOPIC_OTHER': {
+      if (opt || text.length < 3) return [R(M.badMessage, BACK)];
+      conv.temp.topic = text.slice(0, 300);
+      return staffNext(db, conv);
     }
 
     default:
@@ -451,11 +570,11 @@ export async function handleMessage(sessionId: string, input: ChatInput, ip: str
   const optionId = String(input.optionId ?? '');
   if (!text && !optionId) return { error: 'Empty message.' };
 
-  await transact(db => {
+  const notices = await transact((db): WhatsAppNotice[] => {
     const conv = db.conversations.find(c => c.session_id === sessionId) ?? newConversation(db, sessionId);
 
     // Network retry sent the same message twice: keep only the first.
-    if (input.clientMsgId && db.messages.some(m => m.client_msg_id === input.clientMsgId)) return;
+    if (input.clientMsgId && db.messages.some(m => m.client_msg_id === input.clientMsgId)) return [];
 
     const idleMin = (Date.now() - Date.parse(conv.last_activity)) / 60_000;
     const expired = idleMin > CONFIG.sessionTimeoutMin && !['MENU', 'DONE'].includes(conv.state) && !conv.bot_paused;
@@ -473,16 +592,27 @@ export async function handleMessage(sessionId: string, input: ChatInput, ip: str
     // Staff has taken over: save the message, the bot stays quiet.
     if (conv.bot_paused) {
       conv.needs_staff = true;
-      return;
+      // The first thing they type becomes the message on their Talk to staff request.
+      const req = db.requests.find(r => r.conversation_id === conv.id && r.type === 'staff_chat' && r.status !== 'closed' && !r.message);
+      if (req && text) req.message = text;
+      return [];
     }
 
     // Only accept button ids the bot actually offered; a typed label counts as pressing it.
     let opt = conv.last_options.some(o => o.id === optionId) || optionId === 'menu' ? optionId : '';
     if (!opt && text) opt = conv.last_options.find(o => o.label.toLowerCase() === text.toLowerCase())?.id ?? '';
 
+    const before = new Set(db.bookings.map(b => b.id));
     const replies = [...(expired ? [R(M.timedOut)] : []), ...step(db, conv, opt, opt ? '' : text, input.form)];
     pushReplies(db, conv, replies);
+    // A booking made in this step gets a WhatsApp confirmation (when switched on).
+    return db.bookings
+      .filter(b => !before.has(b.id) && b.status === 'confirmed')
+      .map(b => bookingNotice(db, b, 'confirmed'))
+      .filter((n): n is WhatsAppNotice => !!n);
   });
+  // Sent after the booking is saved, without making the customer wait for it.
+  if (notices.length) void sendBookingNotices(notices);
   return getThread(sessionId);
 }
 
