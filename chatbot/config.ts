@@ -11,8 +11,15 @@ export const CONFIG = {
   closedWeekdays: [0], // 0 = Sunday
   slotCapacity: 1, // measuring visits per slot
   sessionTimeoutMin: 30, // idle minutes before a half-finished chat restarts
-  rateLimitPerMin: 20 // messages per session (and per IP) per minute
+  rateLimitPerMin: 20, // messages per session (and per IP) per minute
+  websiteUrl: 'https://devlin.aairavx.com', // where customers book online (sent in WhatsApp replies)
+  whatsappChangeCutoffHours: 12 // customers can't reschedule or cancel on WhatsApp closer to the visit than this
 };
+
+/** "Morning (9am to 12pm)" → "in the morning (9am to 12pm)"; a typed time is kept as written. */
+export function callWhen(time: string): string {
+  return /^(morning|afternoon|evening)/i.test(time) ? `in the ${time.toLowerCase()}` : time;
+}
 
 export const CALLBACK_TIMES = [
   { id: 'time_morning', label: 'Morning (9am to 12pm)' },
@@ -70,7 +77,7 @@ export const MESSAGES = {
   staffAskTopic: 'What would you like to talk about?',
   staffAskOther: 'No problem. Please tell us briefly what you would like to talk about.',
   staffCallBooked: (name: string, phone: string, time: string) =>
-    `Thanks, ${name}! One of our team will call you on ${phone} ${/^(morning|afternoon|evening)/i.test(time) ? `in the ${time.toLowerCase()}` : time}. Is there anything else we can help with?`,
+    `Thanks, ${name}! One of our team will call you on ${phone} ${callWhen(time)}. Is there anything else we can help with?`,
   staff: 'Connecting you to our team. Someone will reply here shortly. You can keep typing your question.',
   handBack: "You're back with the assistant. How can we help?",
 
@@ -121,4 +128,65 @@ export const WHATSAPP_TEXT = {
   cancelled: (b: WaBooking) =>
     `Hi ${b.name}, your home measure ${b.ref} on ${b.date} at ${b.time} has been cancelled.\n\n` +
     'To book a new time, reply to this message or chat with us on our website.'
+};
+
+/**
+ * WhatsApp message when a customer schedules a call (callback or Talk to staff).
+ * c = { name: first name, phone: number we will call, time: 'Morning (9am to 12pm)', topic: 'Carpets' or '' }
+ */
+export type WaCall = { name: string; phone: string; time: string; topic: string };
+export const WHATSAPP_CALL_TEXT = (c: WaCall) =>
+  `Hi ${c.name}, thanks for contacting ${CONFIG.businessName}. One of our team will call you on ${c.phone} ${callWhen(c.time)}.\n\n` +
+  (c.topic && c.topic !== '-' ? `About: ${c.topic}\n\n` : '') +
+  'Need a different time? Just reply to this message.';
+
+/**
+ * Self-service menu customers get when they message the WhatsApp number or tap a button
+ * (see chatbot/whatsappMenu.ts). Button labels: 20 characters max; list row titles: 24 max.
+ * v = { name: first name, ref: 'BK-1004', when: 'Tue 2 Dec at 14:00', address }
+ */
+type WaVisit = { name: string; ref: string; when: string; address: string };
+export const WHATSAPP_MENU = {
+  buttons: {
+    reschedule: 'Reschedule',
+    cancel: 'Cancel visit',
+    menu: 'Menu',
+    staff: 'Talk to staff',
+    book: 'Book a visit',
+    bookAgain: 'Book again',
+    confirmMove: 'Confirm new time',
+    keep: 'Keep old time',
+    yesCancel: 'Yes, cancel',
+    noKeep: 'No, keep it',
+    chooseBooking: 'Choose a visit',
+    chooseDay: 'Choose a day',
+    chooseTime: 'Choose a time',
+    laterDays: 'Later days'
+  },
+  hello: (name: string) => `Hi ${name}, welcome to ${CONFIG.businessName}. How can we help?`,
+  noBooking: (name: string) =>
+    `Hi ${name}, we couldn't find an upcoming measuring visit for this WhatsApp number. How can we help?`,
+  oneBooking: (v: WaVisit) =>
+    `Hi ${v.name}, your home measure ${v.ref} is on ${v.when}.\nAddress: ${v.address}\n\nWhat would you like to do?`,
+  pickBooking: (name: string) => `Hi ${name}, you have more than one visit booked. Which one is it about?`,
+  pickDay: (v: WaVisit) => `Your visit ${v.ref} is on ${v.when}. Which day would suit you instead?`,
+  pickTime: (day: string) => `Which time on ${day}?`,
+  confirmMove: (v: WaVisit, newWhen: string) => `Move your home measure ${v.ref} from ${v.when} to ${newWhen}?`,
+  moved: (v: WaVisit) => `Done! Your home measure ${v.ref} is now on ${v.when}.\nAddress: ${v.address}\n\nSee you then.`,
+  confirmCancel: (v: WaVisit) => `Cancel your home measure ${v.ref} on ${v.when}?`,
+  cancelled: (v: WaVisit) => `Your home measure ${v.ref} on ${v.when} is cancelled. You can book a new time whenever you like.`,
+  kept: (v: WaVisit) => `No problem, your home measure ${v.ref} stays on ${v.when}.`,
+  dayFull: 'Sorry, that day has just filled up. Please choose another day:',
+  slotTaken: 'Sorry, that time has just been taken. Please choose another time:',
+  noFreeDays: 'Sorry, there are no free measuring times in the next few weeks. Tap Talk to staff and we will find a time for you.',
+  tooLate: (v: WaVisit) =>
+    `Your visit ${v.ref} is on ${v.when}, which is too close to change here. Tap Talk to staff and we will sort it out.`,
+  alreadyCancelled: (ref: string) => `Your home measure ${ref} is already cancelled.`,
+  alreadyPassed: (ref: string) => `Your home measure ${ref} has already taken place.`,
+  notFound: "Sorry, we couldn't find that visit for this WhatsApp number.",
+  book: () =>
+    `You can book a free home measure on our website: ${CONFIG.websiteUrl}\n\nOr tap Talk to staff and we will book it for you.`,
+  staff: 'Thanks! One of our team will reply here during opening hours. You can type your question now.',
+  staffBack: 'You are back with our assistant. Send "menu" at any time for options.',
+  notUnderstood: "Sorry, I didn't catch that. Here's what I can help with:"
 };

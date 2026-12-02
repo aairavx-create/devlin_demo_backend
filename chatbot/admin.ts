@@ -1,8 +1,9 @@
 /** Builds what the Leads Management dashboard shows. Server only. */
 import { CONFIG } from './config';
+import { isWhatsAppSession } from './whatsappMenu';
 import { bookingsForSlot, findSlot, getDb } from './store';
 import { fmtDate, fmtTime, todayYmd } from './dates';
-import type { DB, RequestStatus, RequestType, Sender, State } from './types';
+import type { DB, RequestStatus, RequestType, Sender, State, WhatsAppStatus } from './types';
 
 export interface AdminData {
   rev: number;
@@ -15,6 +16,7 @@ export interface AdminData {
     state: State;
     bot_paused: boolean;
     needs_staff: boolean;
+    channel: 'web' | 'whatsapp';
     last_activity: string;
     messages: { id: string; sender: Sender; text: string; created_at: string }[];
   }[];
@@ -32,9 +34,9 @@ export interface AdminData {
     source: 'chat' | 'staff';
     status: 'confirmed' | 'cancelled';
     created_at: string;
-    whatsapp?: { event: 'confirmed' | 'rescheduled' | 'cancelled'; status: 'sent' | 'delivered' | 'read' | 'failed'; at: string; via?: 'text' | 'template'; error?: string };
+    whatsapp?: AdminWhatsApp;
   }[];
-  requests: { id: string; type: RequestType; name: string; phone: string; message: string; best_time: string; status: RequestStatus; created_at: string }[];
+  requests: { id: string; type: RequestType; name: string; phone: string; message: string; best_time: string; status: RequestStatus; created_at: string; whatsapp?: AdminWhatsApp }[];
   calendar: SlotCalendarData;
 }
 
@@ -66,12 +68,13 @@ export function buildAdminData(db: DB): AdminData {
       const c = customer(conv.customer_id);
       return {
         id: conv.id,
-        name: c?.name || 'Website visitor',
+        name: c?.name || (isWhatsAppSession(conv.session_id) ? 'WhatsApp customer' : 'Website visitor'),
         phone: c?.phone ?? '',
         address: c?.address ?? '',
         state: conv.state,
         bot_paused: conv.bot_paused,
         needs_staff: conv.needs_staff,
+        channel: isWhatsAppSession(conv.session_id) ? ('whatsapp' as const) : ('web' as const),
         last_activity: conv.last_activity,
         messages: db.messages
           .filter(m => m.conversation_id === conv.id)
@@ -116,13 +119,13 @@ export function buildAdminData(db: DB): AdminData {
         source: b.source ?? 'chat',
         created_at: b.created_at,
         status: b.status,
-        ...(b.whatsapp ? { whatsapp: { event: b.whatsapp.event, status: b.whatsapp.status, at: b.whatsapp.at, ...(b.whatsapp.via ? { via: b.whatsapp.via } : {}), ...(b.whatsapp.error ? { error: b.whatsapp.error } : {}) } } : {})
+        ...(b.whatsapp ? { whatsapp: adminWhatsApp(b.whatsapp) } : {})
       };
     })
     .sort((a, b) => a.sortKey.localeCompare(b.sortKey));
 
   const requests = db.requests
-    .map(r => ({ id: r.id, type: r.type, name: visitor(r.customer_id), phone: r.phone, message: r.message, best_time: r.best_time, status: r.status, created_at: r.created_at }))
+    .map(r => ({ id: r.id, type: r.type, name: visitor(r.customer_id), phone: r.phone, message: r.message, best_time: r.best_time, status: r.status, created_at: r.created_at, ...(r.whatsapp ? { whatsapp: adminWhatsApp(r.whatsapp) } : {}) }))
     .sort((a, b) => Number(a.status === 'closed') - Number(b.status === 'closed') || b.created_at.localeCompare(a.created_at));
 
   const today = todayYmd();
@@ -160,4 +163,11 @@ export function buildAdminData(db: DB): AdminData {
       days
     }
   };
+}
+
+/** WhatsApp status as the dashboard sees it (no internal message id). */
+type AdminWhatsApp = Omit<WhatsAppStatus, 'messageId'>;
+function adminWhatsApp(w: WhatsAppStatus): AdminWhatsApp {
+  const { messageId: _id, ...rest } = w;
+  return rest;
 }

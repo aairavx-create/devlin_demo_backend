@@ -96,10 +96,20 @@ export interface Booking {
   source?: 'chat' | 'staff'; // staff = booked from the dashboard
   created_at: string;
   /** Last WhatsApp message for this booking (see chatbot/whatsapp.ts). */
-  whatsapp?: { event: BookingEvent; status: 'sent' | 'delivered' | 'read' | 'failed'; at: string; via?: 'text' | 'template'; messageId?: string; error?: string };
+  whatsapp?: WhatsAppStatus;
 }
 
 export type BookingEvent = 'confirmed' | 'rescheduled' | 'cancelled';
+/** call_scheduled = a callback or Talk to staff call at a chosen time. */
+export type WhatsAppEvent = BookingEvent | 'call_scheduled';
+export interface WhatsAppStatus {
+  event: WhatsAppEvent;
+  status: 'sent' | 'delivered' | 'read' | 'failed';
+  at: string;
+  via?: 'text' | 'template';
+  messageId?: string;
+  error?: string;
+}
 
 export type RequestType = 'callback' | 'fitter_referral' | 'flooring_guidance' | 'staff_chat';
 export type RequestStatus = 'new' | 'contacted' | 'closed';
@@ -114,6 +124,8 @@ export interface ServiceRequest {
   best_time: string;
   status: RequestStatus;
   created_at: string;
+  /** WhatsApp confirmation of a scheduled call (see chatbot/whatsapp.ts). */
+  whatsapp?: WhatsAppStatus;
 }
 
 export interface DB {

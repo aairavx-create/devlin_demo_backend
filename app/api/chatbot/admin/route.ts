@@ -12,6 +12,7 @@ import { todayYmd } from '@/chatbot/dates';
 import { findSlot, isFree, nextBookingRef, nowIso, resetDb, transact, uid } from '@/chatbot/store';
 import type { Booking, RequestStatus } from '@/chatbot/types';
 import { bookingNotice, sendBookingNotices } from '@/chatbot/whatsapp';
+import { whatsappHandBack, whatsappStaffReply } from '@/chatbot/whatsappMenu';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,11 +36,16 @@ export async function POST(req: NextRequest) {
       await staffTakeover(id, true);
       break;
     case 'handback':
-      await staffTakeover(id, false);
+      if (!(await whatsappHandBack(id))) await staffTakeover(id, false);
       break;
-    case 'reply':
-      await staffReply(id, typeof body.text === 'string' ? body.text : '');
+    case 'reply': {
+      const text = typeof body.text === 'string' ? body.text : '';
+      // WhatsApp chats: the reply goes out on WhatsApp; website chats: shown in the widget.
+      const wa = await whatsappStaffReply(id, text);
+      if (wa?.error) return NextResponse.json({ error: wa.error }, { status: 409 });
+      if (!wa) await staffReply(id, text);
       break;
+    }
     case 'cancelBooking': {
       const notice = await transact((db) => {
         const b = db.bookings.find((x) => x.id === id);

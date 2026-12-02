@@ -4,7 +4,8 @@ import { safeEqual } from '@/lib/crypto';
 import { connectDB } from '@/lib/db';
 import { env } from '@/lib/env';
 import { processLeadgenPing } from '@/services/leads';
-import { handleWhatsAppWebhook } from '@/chatbot/whatsapp';
+import { handleWhatsAppStatuses } from '@/chatbot/whatsapp';
+import { handleWhatsAppMessages } from '@/chatbot/whatsappMenu';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,8 +39,8 @@ export async function POST(req: NextRequest) {
   if (payload.object === 'whatsapp_business_account') {
     const changes = (payload.entry ?? []).flatMap((e: any) => e.changes ?? []).filter((c: any) => c.field === 'messages');
     await connectDB();
-    // Delivery statuses and customer replies; handled in the background so Meta gets a quick answer.
-    void Promise.allSettled(changes.map((c: any) => handleWhatsAppWebhook(c.value))).then((rs) =>
+    // Delivery statuses and customer messages (self-service menu); handled in the background so Meta gets a quick answer.
+    void Promise.allSettled(changes.flatMap((c: any) => [handleWhatsAppStatuses(c.value), handleWhatsAppMessages(c.value)])).then((rs) =>
       rs.forEach((r) => r.status === 'rejected' && console.error('[whatsapp] webhook handling failed', r.reason)),
     );
     return NextResponse.json({ received: changes.length });

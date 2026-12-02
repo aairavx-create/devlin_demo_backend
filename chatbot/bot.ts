@@ -15,8 +15,8 @@
 import { CALLBACK_TIMES, CONFIG, FAQ, MESSAGES as M } from './config';
 import { datesWithFreeSlots, findSlot, freeSlots, getDb, isFree, nextBookingRef, nowIso, transact, uid } from './store';
 import { fmtDate, fmtTime } from './dates';
-import { bookingNotice, sendBookingNotices, type WhatsAppNotice } from './whatsapp';
-import type { ContactDetails, Conversation, Customer, DB, MessageUi, Option, PublicThread, RequestType } from './types';
+import { bookingNotice, requestNotice, sendBookingNotices, type WhatsAppNotice } from './whatsapp';
+import type { ContactDetails, Conversation, Customer, DB, MessageUi, Option, PublicThread, RequestType, ServiceRequest } from './types';
 
 type Reply = { text: string; options: Option[]; ui?: MessageUi };
 const R = (text: string, options: Option[] = [], ui?: MessageUi): Reply => ({ text, options, ...(ui ? { ui } : {}) });
@@ -510,6 +510,12 @@ function step(db: DB, conv: Conversation, opt: string, text: string, form?: Cont
   }
 }
 
+/** A callback, or a Talk to staff call at a chosen time ("Chat here now" is not a call). */
+function isScheduledCall(r: ServiceRequest): boolean {
+  if (r.type === 'callback') return !!r.best_time;
+  return r.type === 'staff_chat' && !!r.best_time && r.best_time !== CHAT_NOW;
+}
+
 function finishFacilitation(db: DB, conv: Conversation): Reply[] {
   const type = (conv.temp.reqType as RequestType) || 'flooring_guidance';
   addRequest(db, conv, type);
@@ -603,13 +609,18 @@ export async function handleMessage(sessionId: string, input: ChatInput, ip: str
     if (!opt && text) opt = conv.last_options.find(o => o.label.toLowerCase() === text.toLowerCase())?.id ?? '';
 
     const before = new Set(db.bookings.map(b => b.id));
+    const requestsBefore = new Map(db.requests.map(r => [r.id, r.created_at]));
     const replies = [...(expired ? [R(M.timedOut)] : []), ...step(db, conv, opt, opt ? '' : text, input.form)];
     pushReplies(db, conv, replies);
-    // A booking made in this step gets a WhatsApp confirmation (when switched on).
-    return db.bookings
+    // A booking or a scheduled call made in this step gets a WhatsApp confirmation (when switched on).
+    // A repeated Talk to staff request updates the open one (new created_at), so that counts too.
+    const bookingNotices = db.bookings
       .filter(b => !before.has(b.id) && b.status === 'confirmed')
-      .map(b => bookingNotice(db, b, 'confirmed'))
-      .filter((n): n is WhatsAppNotice => !!n);
+      .map(b => bookingNotice(db, b, 'confirmed'));
+    const callNotices = db.requests
+      .filter(r => requestsBefore.get(r.id) !== r.created_at && isScheduledCall(r))
+      .map(r => requestNotice(db, r));
+    return [...bookingNotices, ...callNotices].filter((n): n is WhatsAppNotice => !!n);
   });
   // Sent after the booking is saved, without making the customer wait for it.
   if (notices.length) void sendBookingNotices(notices);

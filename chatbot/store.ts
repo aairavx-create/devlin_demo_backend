@@ -171,21 +171,43 @@ async function loadLocked(tx: Tx): Promise<DB> {
   return db;
 }
 
+/**
+ * Last state this process read or saved. Reads check only the stored rev (a few bytes) and reuse
+ * this copy when nothing changed, instead of locking and downloading the whole document on every
+ * widget/dashboard poll. Other servers sharing the database bump rev, so their changes are seen.
+ * Callers of getDb() must treat the result as read-only; changes go through transact().
+ */
+const memo = globalThis as unknown as { __chatbotDb?: { db: DB; day: string } };
+
+function remember(db: DB) {
+  memo.__chatbotDb = { db, day: todayYmd() };
+}
+
 export async function getDb(): Promise<DB> {
   await connectDB();
-  return sql.begin((tx) => loadLocked(tx));
+  const [row] = await sql<{ rev: number | null }[]>`select (db->>'rev')::int as rev from devlin.chatbot_state where id = ${DOC_ID}`;
+  const hit = memo.__chatbotDb;
+  if (row && hit && hit.db.rev === row.rev && hit.day === todayYmd()) return hit.db;
+  // Changed, first read, or a new day (slots may need topping up): load it properly.
+  const db = await sql.begin((tx) => loadLocked(tx));
+  remember(db);
+  return db;
 }
 
 /** Read, change and save in one locked step. */
 export async function transact<T>(fn: (db: DB) => T): Promise<T> {
   await connectDB();
-  return sql.begin(async (tx) => {
+  let saved: DB | null = null;
+  const result = (await sql.begin(async (tx) => {
     const db = await loadLocked(tx);
     const result = fn(db);
     db.rev += 1;
     await save(tx, db);
+    saved = db;
     return result;
-  }) as Promise<T>;
+  })) as T;
+  if (saved) remember(saved); // only after the commit succeeded
+  return result;
 }
 
 export async function resetDb(): Promise<void> {
