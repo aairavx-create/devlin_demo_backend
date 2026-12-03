@@ -115,16 +115,19 @@ export const FAQ = [
  * WhatsApp booking messages sent as plain text (see chatbot/whatsapp.ts).
  * b = { name: first name, date: 'Tue 2 Dec', time: '14:00', address, ref: 'BK-1004' }
  */
-type WaBooking = { name: string; date: string; time: string; address: string; ref: string };
+/** link = the customer's visit page (see, reschedule, cancel); '' if it couldn't be made. */
+type WaBooking = { name: string; date: string; time: string; address: string; ref: string; link: string };
+const manageLine = (b: WaBooking, fallback: string) =>
+  b.link ? `View, reschedule or cancel your visit:\n${b.link}\n\nOr just reply to this message.` : fallback;
 export const WHATSAPP_TEXT = {
   confirmed: (b: WaBooking) =>
     `Hi ${b.name}, your free home measure with ${CONFIG.businessName} is booked.\n\n` +
     `Date: ${b.date} at ${b.time}\nAddress: ${b.address}\nReference: ${b.ref}\n\n` +
-    'Need to change it? Just reply to this message.',
+    manageLine(b, 'Need to change it? Just reply to this message.'),
   rescheduled: (b: WaBooking) =>
     `Hi ${b.name}, your home measure ${b.ref} with ${CONFIG.businessName} has been moved.\n\n` +
     `New date: ${b.date} at ${b.time}\nAddress: ${b.address}\n\n` +
-    'If this time does not suit you, just reply to this message.',
+    manageLine(b, 'If this time does not suit you, just reply to this message.'),
   cancelled: (b: WaBooking) =>
     `Hi ${b.name}, your home measure ${b.ref} on ${b.date} at ${b.time} has been cancelled.\n\n` +
     'To book a new time, reply to this message or chat with us on our website.'

@@ -27,12 +27,18 @@
  *     to each button's payload. Leave it empty for templates without buttons (a button tap still works,
  *     it is matched by its label instead).
  *
+ * Visit page link (chatbot/visit.ts): confirmed and rescheduled text messages include a link to the
+ * customer's own visit page (see, reschedule, cancel). In a template, add a "Visit website" button with a
+ * dynamic URL https://devlin.aairavx.com/visit/{{1}} and list it as VISIT in *_BUTTONS, e.g.
+ * WHATSAPP_TEMPLATE_BOOKING_CONFIRMED_BUTTONS=VISIT,MENU (URL buttons come after quick replies in Meta).
+ *
  * The booking / request is saved first; the message is sent afterwards (never while the chat data is
  * locked), and the result (sent / delivered / read / failed) is stored on it for the dashboard.
  */
 import { WHATSAPP_CALL_TEXT, WHATSAPP_MENU, WHATSAPP_TEXT } from './config';
 import { fmtDate, fmtTime } from './dates';
 import { findSlot, nowIso, transact } from './store';
+import { visitToken, visitUrl } from './visit';
 import type { Booking, BookingEvent, DB, ServiceRequest, WhatsAppEvent, WhatsAppStatus } from './types';
 
 const on = (v?: string) => /^(1|true|yes|on)$/i.test((v ?? '').trim());
@@ -94,7 +100,16 @@ export const cfg = {
 };
 
 /** kind + id say where the result is stored: a booking (BK-…) or a service request (req_…). */
-export type WhatsAppNotice = { event: WhatsAppEvent; kind: 'booking' | 'request'; id: string; to: string; text: string; params: string[] };
+export type WhatsAppNotice = {
+  event: WhatsAppEvent;
+  kind: 'booking' | 'request';
+  id: string;
+  to: string;
+  text: string;
+  params: string[];
+  /** Bookings: the end of the visit page link, for a template URL button (VISIT). */
+  visitToken?: string;
+};
 
 /** "07700 900123" / "+44 7700 900123" / "0044..." → "447700900123" (what the API expects). */
 export function toWhatsAppNumber(phone: string, countryCode = cfg.countryCode): string | null {
@@ -131,13 +146,22 @@ export function bookingNotice(db: DB, booking: Booking, event: BookingEvent): Wh
     address: oneLine(booking.address),
     ref: oneLine(booking.id),
   };
+  let link = '';
+  let token: string | undefined;
+  try {
+    link = visitUrl(booking.id);
+    token = visitToken(booking.id);
+  } catch (err) {
+    console.warn(`[whatsapp] no visit page link for ${booking.id}: ${(err as Error).message}`);
+  }
   return {
     event,
     kind: 'booking',
     id: booking.id,
     to,
-    text: WHATSAPP_TEXT[event](b).slice(0, 4000),
+    text: WHATSAPP_TEXT[event]({ ...b, link }).slice(0, 4000),
     params: [b.name, b.date, b.time, b.address, b.ref],
+    ...(token ? { visitToken: token } : {}),
   };
 }
 
@@ -260,12 +284,12 @@ const templatePayload = (n: WhatsAppNotice, name: string) => ({
     language: { code: cfg.language },
     components: [
       { type: 'body', parameters: n.params.map((text) => ({ type: 'text', text })) },
-      ...cfg.templateButtons(n.event).map((action, index) => ({
-        type: 'button',
-        sub_type: 'quick_reply',
-        index: String(index),
-        parameters: [{ type: 'payload', payload: buttonId(action, n) }],
-      })),
+      ...cfg.templateButtons(n.event).map((action, index) =>
+        action === 'VISIT'
+          ? // URL button https://.../visit/{{1}}: the variable is the visit token
+            { type: 'button', sub_type: 'url', index: String(index), parameters: [{ type: 'text', text: n.visitToken ?? '' }] }
+          : { type: 'button', sub_type: 'quick_reply', index: String(index), parameters: [{ type: 'payload', payload: buttonId(action, n) }] }
+      ),
     ],
   },
 });
