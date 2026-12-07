@@ -103,6 +103,9 @@ export function visitView(db: DB, ref: string): VisitView | null {
 export type VisitAction = { action: 'reschedule'; slotId: string } | { action: 'cancel' };
 export type VisitResult = { ok: true; view: VisitView } | { ok: false; error: string; view: VisitView | null };
 
+/** How long after a change on the visit page its WhatsApp message is sent. */
+const VISIT_NOTICE_DELAY_MS = 5000;
+
 const TOO_LATE = (h: number) => `Your visit is less than ${h} hours away, so it can't be changed online. Please call us.`;
 
 export async function changeVisit(ref: string, input: VisitAction): Promise<VisitResult> {
@@ -130,7 +133,10 @@ export async function changeVisit(ref: string, input: VisitAction): Promise<Visi
     console.log(`[visit] ${b.id} moved by the customer on the visit page to ${to.date} ${to.time}`);
     return { result: { ok: true, view: viewOf(db, b) }, notice: bookingNotice(db, b, 'rescheduled') };
   });
-  // WhatsApp confirmation of the change, sent after it's saved without making the customer wait.
-  if (out.notice) void sendBookingNotices([out.notice]);
+  // WhatsApp confirmation of the change. Sent a few seconds after it's saved, so the customer sees
+  // "Visit moved" on the page before the WhatsApp message arrives (the page's reply can take a
+  // couple of seconds on a phone; sending at once made WhatsApp beat the page).
+  const notice = out.notice;
+  if (notice) setTimeout(() => void sendBookingNotices([notice]), VISIT_NOTICE_DELAY_MS);
   return out.result;
 }
