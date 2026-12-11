@@ -83,7 +83,7 @@ export async function requireMainAccount() {
 
 export async function getMainAccountPublic() {
   const [account] = await sql<(MainAccountRow & { pageCount: number })[]>`
-    select a.*, (select count(*)::int from devlin.pages p where p.main_account_id = a.id and p.active) as page_count
+    select a.*, (select count(*)::int from devlin.pages p where p.main_account_id = a.id and p.active and not p.excluded) as page_count
     from devlin.main_accounts a where a.is_active order by a.updated_at desc limit 1`;
   if (!account) return null;
   return {

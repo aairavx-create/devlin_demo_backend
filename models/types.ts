@@ -40,6 +40,9 @@ export type PageRow = {
   hasToken: boolean;
   active: boolean;
   leadgenSubscribed: boolean;
+  feedSubscribed: boolean;
+  excluded: boolean;
+  subscribedAppId: string | null;
   leadsSyncedAt: Date | null;
   lastSyncedAt: Date | null;
   createdAt: Date;

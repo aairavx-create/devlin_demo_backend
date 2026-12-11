@@ -80,6 +80,26 @@ Run `POST /api/leads/sync` on a schedule (e.g. daily cron) to catch any missed w
 - `TOKEN_ENCRYPTION_KEY` must never change once tokens are stored (they'd become unreadable; reconnect to recover).
 - `AGENT_API_KEY` is shipped to the browser via the dashboard's env, which is fine locally. Before deploying, put real user auth in front of the dashboard.
 
+## Facebook comment bot
+
+Replies to comments on connected Pages: thank-you replies to kind comments, approved FAQ answers to known questions; complaints and unknown questions go to staff (dashboard **Facebook comments** + optional WhatsApp alert). Code: `services/comments/`. Full roadmap: `../Facebook_Comment_Bot_Roadmap.pdf`.
+
+- **Setup:** add `pages_manage_engagement` to `META_SCOPES` and reconnect Facebook; tick **feed** under Webhooks > Page in the Meta app. Pages are subscribed to `leadgen,feed` automatically by the background job (or the Subscribe button).
+- **Modes per Page** (`comment_bot_settings`): `off`, `shadow` (default: decide + log, post nothing), `suggest` (staff send), `auto`. Change them on the dashboard or with `PATCH /api/comments/settings/{pageId}`.
+- **Settings:** `REPLY_DELAY_SECONDS` (0 = instant), `COMMENT_BOT_STAFF_PHONES` + `COMMENT_ALERT_TEMPLATE` (WhatsApp alerts), `COMMENTS_CATCHUP_MINUTES`, optional `ANTHROPIC_API_KEY` / `COMMENT_BOT_MODEL` for the AI fallback. See `.env.example`.
+- **Test locally:** `node --env-file=.env.local scripts/test-comment.mjs "How long does a visit take?"` sends a signed fake comment (fake Page = shadow mode, nothing is posted).
+- Real customers' comments only arrive once the Meta app has Advanced Access to the permissions and is Live.
+
+| Method | Route | Notes |
+|---|---|---|
+| GET | `/api/comments?view=needs_reply\|bot\|all&pageId=` | Comments + 7-day counts |
+| POST / DELETE | `/api/comments/{commentId}/reply` | `{text}` posts a reply as the Page / deletes the reply |
+| PATCH | `/api/comments/{commentId}` | `{status:"done"}` |
+| GET / POST | `/api/comments/faqs` | FAQ list / add `{question, keywords, answer, autoReply}` |
+| PATCH / DELETE | `/api/comments/faqs/{id}` | Edit / delete an FAQ |
+| GET | `/api/comments/settings` | Bot settings for every connected Page |
+| PATCH | `/api/comments/settings/{pageId}` | `{mode, maxPerHour, holdingReply, hideSpam}` |
+
 ## Website chatbot
 
 Ported from `website-chatbot-dashboard`. Data is stored in Postgres (table `devlin.chatbot_state`, one JSON row).

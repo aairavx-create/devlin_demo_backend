@@ -1,5 +1,6 @@
 import { decrypt, encrypt } from '@/lib/crypto';
 import { sql, withId } from '@/lib/db';
+import { env } from '@/lib/env';
 import { GraphError, graph, graphAll } from '@/lib/graph';
 import { HttpError } from '@/lib/http';
 import type { MainAccountRow, PageAccessRequestRow, PageRow } from '@/models/types';
@@ -79,8 +80,9 @@ export async function syncPages() {
     select page_id, permitted_tasks from devlin.page_access_requests
     where main_account_id = ${account.id} and status = 'approved'`;
   const tasksByPage = new Map(approved.map((r) => [r.pageId, r.permittedTasks ?? []]));
-  const subscribed = await sql<{ pageId: string }[]>`select page_id from devlin.pages where leadgen_subscribed`;
-  const alreadySubscribed = new Set(subscribed.map((r) => r.pageId));
+  const subscribed = await sql<{ pageId: string }[]>`select page_id from devlin.pages
+    where (leadgen_subscribed and feed_subscribed and subscribed_app_id = ${env.appId}) or excluded`;
+  const alreadySubscribed = new Set(subscribed.map((r) => r.pageId)); // removed pages are never re-subscribed
 
   const now = new Date();
   for (const { raw, relationship } of found.values()) {
@@ -171,9 +173,10 @@ export async function listPages() {
   return pages.map(({ accessTokenEnc: _token, ...p }) => withId(p));
 }
 
-export async function getPageWithToken(pageId: string) {
+export async function getPageWithToken(pageId: string, { allowExcluded = false } = {}) {
   const [page] = await sql<PageRow[]>`select * from devlin.pages where page_id = ${pageId}`;
   if (!page) throw new HttpError(404, `Page ${pageId} is not linked`);
+  if (page.excluded && !allowExcluded) throw new HttpError(409, `Page "${page.name ?? pageId}" was removed from Devlin`);
   if (!page.accessTokenEnc) throw new HttpError(409, `No access token stored for page "${page.name}"`);
   return { page, token: decrypt(page.accessTokenEnc) };
 }
@@ -182,7 +185,7 @@ export async function getConnectedPages(pageId?: string | null) {
   const one = pageId && pageId !== 'all' ? pageId : null;
   const pages = await sql<PageRow[]>`
     select * from devlin.pages
-    where active and has_token and access_token_enc is not null ${one ? sql`and page_id = ${one}` : sql``}`;
+    where active and has_token and not excluded and access_token_enc is not null ${one ? sql`and page_id = ${one}` : sql``}`;
   if (one && pages.length === 0) throw new HttpError(404, `Page ${pageId} is not connected`);
   return pages.map((page) => ({ page, token: decrypt(page.accessTokenEnc!) }));
 }
@@ -190,7 +193,9 @@ export async function getConnectedPages(pageId?: string | null) {
 /** Subscribes every connected page that isn't subscribed yet (self-healing; run by the background job). */
 export async function subscribeMissingPages() {
   const pages = await sql<{ pageId: string; name: string | null }[]>`
-    select page_id, name from devlin.pages where active and has_token and not leadgen_subscribed`;
+    select page_id, name from devlin.pages
+    where active and has_token and not excluded
+      and (not leadgen_subscribed or not feed_subscribed or subscribed_app_id is distinct from ${env.appId})`;
   const done: string[] = [];
   const failed: string[] = [];
   for (const p of pages) {
@@ -204,12 +209,47 @@ export async function subscribeMissingPages() {
   return { done, failed };
 }
 
-/** Installs the app on the Page so Meta sends leadgen webhooks for it. */
+/**
+ * Installs the app on the Page so Meta sends leadgen (new leads) and feed (comments, for the comment bot)
+ * webhooks for it. subscribed_fields replaces the whole list, so both are always sent together.
+ */
 export async function subscribeLeadgen(pageId: string) {
   const { page, token } = await getPageWithToken(pageId);
-  await graph(`${pageId}/subscribed_apps`, { method: 'POST', token, params: { subscribed_fields: 'leadgen' } });
-  await sql`update devlin.pages set leadgen_subscribed = true, updated_at = now() where id = ${page.id}`;
+  await graph(`${pageId}/subscribed_apps`, { method: 'POST', token, params: { subscribed_fields: 'leadgen,feed' } });
+  await sql`update devlin.pages set leadgen_subscribed = true, feed_subscribed = true, subscribed_app_id = ${env.appId},
+            updated_at = now() where id = ${page.id}`;
   return { pageId, leadgenSubscribed: true };
+}
+
+/**
+ * Removes a Page from Devlin (excluded = true) or brings it back. A removed Page stays in the table for
+ * lead history, but is skipped by syncs, lead fetching, webhooks and the comment bot, and the app is
+ * unsubscribed from it on Facebook so Meta stops sending its webhooks. Restoring re-subscribes it.
+ */
+export async function setPageExcluded(pageId: string, excluded: boolean) {
+  const { page, token } = await getPageWithToken(pageId, { allowExcluded: true });
+  const warnings: string[] = [];
+  if (excluded) {
+    await sql`update devlin.pages set excluded = true, leadgen_subscribed = false, feed_subscribed = false,
+              updated_at = now() where id = ${page.id}`;
+    try {
+      await graph(`${pageId}/subscribed_apps`, { method: 'DELETE', token });
+    } catch (err: any) {
+      warnings.push(`Removed, but could not unsubscribe the app on Facebook (${err.message}).`);
+    }
+    // Comments collected from this Page by the comment bot are not needed any more.
+    await sql`delete from devlin.fb_comments where page_id = ${pageId}`;
+    await sql`delete from devlin.comment_bot_settings where page_id = ${pageId}`;
+  } else {
+    await sql`update devlin.pages set excluded = false, updated_at = now() where id = ${page.id}`;
+    try {
+      await subscribeLeadgen(pageId);
+    } catch (err: any) {
+      warnings.push(`Restored, but could not subscribe to webhooks yet (${err.message}). The background job will retry.`);
+    }
+  }
+  console.log(`[pages] ${excluded ? 'removed' : 'restored'} "${page.name ?? pageId}"`);
+  return { pageId, excluded, warnings };
 }
 
 // ---------------- Page access requests ----------------

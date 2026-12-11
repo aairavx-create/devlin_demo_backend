@@ -9,6 +9,7 @@
 import { connectDB, sql } from '@/lib/db';
 import { retryPendingLeads, syncLeads } from './leads';
 import { subscribeMissingPages } from './pages';
+import { catchUpComments, pollComments } from './comments';
 
 const LEASE_MINUTES = 15; // longer than any sync takes (route maxDuration is 5 min)
 
@@ -43,7 +44,7 @@ async function exclusive<T>(job: string, fn: () => Promise<T>): Promise<T | unde
 
 async function hasConnectedPages() {
   await connectDB();
-  const [row] = await sql`select 1 from devlin.pages where active and has_token limit 1`;
+  const [row] = await sql`select 1 from devlin.pages where active and has_token and not excluded limit 1`;
   return Boolean(row);
 }
 
@@ -77,6 +78,27 @@ export async function runLeadRetry() {
   }
 }
 
+/** Comment bot safety net: comments the webhook missed, stuck ones and failed replies (services/comments). */
+export async function runCommentCatchUp() {
+  try {
+    if (!(await hasConnectedPages())) return;
+    const retried = await exclusive('comments-catch-up', () => catchUpComments());
+    if (retried) console.log(`[comments] catch-up handled ${retried} comment(s)`);
+  } catch (err: any) {
+    console.error('[comments] catch-up failed:', err?.message ?? err);
+  }
+}
+
+/** Fast comment poll (Pages in suggest/auto mode only), so replies don't wait for the 15-minute catch-up. */
+export async function runCommentPoll() {
+  try {
+    await connectDB();
+    await exclusive('comments-poll', () => pollComments());
+  } catch (err: any) {
+    console.error('[comments] poll failed:', err?.message ?? err);
+  }
+}
+
 let started = false;
 
 export function startLeadAutoSync() {
@@ -91,5 +113,18 @@ export function startLeadAutoSync() {
     setInterval(() => void runLeadSync('scheduled'), syncEvery * 60_000).unref();
   }
   if (retryEvery > 0) setInterval(() => void runLeadRetry(), retryEvery * 60_000).unref();
-  console.log(`[auto-sync] on: sync every ${syncEvery || 'never'} min, retry every ${retryEvery || 'never'} min`);
+  const commentsEvery = minutes('COMMENTS_CATCHUP_MINUTES', 15);
+  if (commentsEvery > 0) {
+    setTimeout(() => void runCommentCatchUp(), 45_000).unref(); // pick up comments missed while restarting
+    setInterval(() => void runCommentCatchUp(), commentsEvery * 60_000).unref();
+  }
+  const pollSeconds = Number(process.env.COMMENTS_POLL_SECONDS ?? 45);
+  if (Number.isFinite(pollSeconds) && pollSeconds >= 15) {
+    setInterval(() => void runCommentPoll(), pollSeconds * 1000).unref();
+    console.log(`[comments] fast poll every ${pollSeconds}s for Pages in suggest/auto mode`);
+  }
+  console.log(
+    `[auto-sync] on: sync every ${syncEvery || 'never'} min, retry every ${retryEvery || 'never'} min, ` +
+      `comment catch-up every ${commentsEvery || 'never'} min`,
+  );
 }
